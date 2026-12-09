@@ -1,9 +1,10 @@
-"""Test for the condition-vocabulary projection.
+"""Tests for the condition-vocabulary union.
 
-The projection is what makes a checkpoint trained on one dataset load into a
-run on another, so its contract is worth pinning down: same condition columns,
-same order, same width; columns the target lacks are zero; columns the target
-has that the reference does not are dropped.
+The union is what makes a checkpoint trained on one dataset load into a run on
+another, so its contract is worth pinning down: the reference's condition
+columns keep their order and their positions, columns the target lacks are
+zero, and columns the target has that the reference lacks are appended at the
+end - kept, not discarded, and never inserted ahead of the pretrained columns.
 """
 
 from __future__ import annotations
@@ -31,11 +32,13 @@ RP_CONDITION = [
     "B [%]_0",
     "flow rate [ml/min]_0",
 ]
-HILIC_CONDITION = [
+HILIC_ONLY = [
     "column.usp.code_L114",
     "column.usp.code_L122",
     "column.usp.code_L3",
     "column.usp.code_L68",
+]
+HILIC_CONDITION = HILIC_ONLY + [
     "tanaka_kpb",
     "column.length",
     "eluent.A.h2o",
@@ -79,19 +82,30 @@ def test_condition_columns_start_at_the_first_usp_column():
     assert condition_columns(_target()) == HILIC_CONDITION
 
 
-def test_projection_gives_the_reference_vocabulary():
+def test_projection_gives_the_union_of_both_vocabularies():
     projected = project_condition_columns(_target(), _reference())
-    assert list(projected.columns) == LEADING + RP_CONDITION
+    assert list(projected.columns) == LEADING + RP_CONDITION + HILIC_ONLY
     assert list(projected["cc_id"]) == ["0001"]
     assert projected["eluent.A.h2o"].iloc[0] == 95.0
     assert projected["tanaka_kpb"].iloc[0] == 3.1
 
 
-def test_missing_columns_are_zero_and_extra_columns_are_dropped():
+def test_missing_columns_are_zero_and_extra_columns_are_kept():
     projected = project_condition_columns(_target(), _reference())
     assert projected["column.usp.code_L1"].iloc[0] == 0
     assert projected["column.usp.code_nan"].iloc[0] == 0
-    assert "column.usp.code_L114" not in projected.columns
+    # the target's own condition information survives, with its values
+    assert projected["column.usp.code_L114"].iloc[0] == 1.0
+    assert projected["column.usp.code_L3"].iloc[0] == 0.0
+
+
+def test_extra_columns_are_appended_so_pretrained_positions_do_not_move():
+    projected = project_condition_columns(_target(), _reference())
+    columns = list(projected.columns)
+    for reference_column in RP_CONDITION:
+        assert columns.index(reference_column) == (LEADING + RP_CONDITION).index(reference_column)
+    for extra_column in HILIC_ONLY:
+        assert columns.index(extra_column) > columns.index(RP_CONDITION[-1])
 
 
 def test_projection_is_idempotent():

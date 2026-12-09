@@ -1,4 +1,4 @@
-"""Express a dataset in another dataset's condition vocabulary.
+"""Unify two datasets' condition vocabularies.
 
 ChromaGRT's condition vector is the table's condition columns, taken in order
 from the first ``column.usp.code_*`` column to the end of the table. Its width
@@ -7,11 +7,17 @@ two datasets built from the same metadata schema do not necessarily share
 them: the RP subset of RepoRT uses six USP column codes and the HILIC subset
 uses four different ones.
 
-A checkpoint trained on one of them can only be loaded into the other if both
-present the same condition columns in the same order. This module performs
-that projection: the target dataset is expressed in the reference dataset's
-condition space, so a condition the reference does not know becomes a zero
-column instead of a differently named one.
+A checkpoint trained on one of them carries its condition encoder's weights
+positionally, so it can only be loaded into a run on the other if both present
+the same condition columns in the same order. This module produces that common
+vocabulary as the UNION of the two: a condition the reference does not know is
+kept, at the end of the block, and a condition the target does not have becomes
+a zero column.
+
+The union is ordered reference-first and the target's extra columns are
+appended, never inserted, because inserting would shift the positions the
+pretrained weights are copied into. ``widen_condition_encoder`` in
+``src.training.model_backends.chromagrt_pretrained`` relies on exactly that.
 """
 
 from __future__ import annotations
@@ -34,15 +40,19 @@ def condition_columns(df: pd.DataFrame) -> list[str]:
 
 
 def project_condition_columns(df: pd.DataFrame, reference: pd.DataFrame) -> pd.DataFrame:
-    """Return ``df`` expressed in ``reference``'s condition vocabulary.
+    """Return ``df`` in the union of the two condition vocabularies.
 
-    Condition columns the target does not have are added as zeros and
-    condition columns the target has that the reference does not are dropped.
-    The leading, non-condition columns are kept as they are.
+    The reference's condition columns come first, in the reference's order and
+    at their original positions. Condition columns the target does not have are
+    added as zeros; condition columns the target has that the reference lacks
+    are appended after the reference block, so the target's own information is
+    kept instead of discarded. The leading, non-condition columns are kept as
+    they are.
     """
     reference_columns = condition_columns(reference)
     target_columns = condition_columns(df)
     target_column_set = set(target_columns)
+    reference_column_set = set(reference_columns)
     leading = [column for column in df.columns if column not in target_column_set]
     projected = df[leading].copy()
     for column in reference_columns:
@@ -50,4 +60,9 @@ def project_condition_columns(df: pd.DataFrame, reference: pd.DataFrame) -> pd.D
             projected[column] = df[column]
         else:
             projected[column] = 0
+    # Appended rather than inserted: the pretrained condition columns must keep
+    # their indices for the checkpoint's weights to land on the right features.
+    for column in target_columns:
+        if column not in reference_column_set:
+            projected[column] = df[column]
     return projected
