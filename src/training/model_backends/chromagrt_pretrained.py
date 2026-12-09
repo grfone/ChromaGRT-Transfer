@@ -51,3 +51,43 @@ def resolve_pretrained_checkpoint(path: Path) -> Path:
 def load_pretrained_state_dict(path: Path) -> dict:
     """Load a bare ``state_dict`` checkpoint written by ``torch.save``."""
     return torch.load(path, map_location="cpu")
+
+
+CONDITION_ENCODER_KEY = "condition_encoder.0.weight"
+
+
+def widen_condition_encoder(state_dict: dict, model_state_dict: dict) -> dict:
+    """Return ``state_dict`` widened to the model's condition vocabulary.
+
+    A checkpoint trained on a narrower condition vocabulary carries a
+    ``condition_encoder.0.weight`` with fewer input columns than the model
+    expects. Its columns are kept, in place, and the columns the checkpoint
+    never saw keep the model's own initialisation, so the run starts from the
+    pretrained knowledge plus a freshly initialised input for the conditions
+    the checkpoint could not know about.
+
+    Only that one tensor is widened. Every other tensor still has to match
+    exactly, and a checkpoint that is WIDER than the model is refused rather
+    than truncated, because narrowing would silently discard pretrained
+    weights.
+    """
+    pretrained = state_dict[CONDITION_ENCODER_KEY]
+    expected = model_state_dict[CONDITION_ENCODER_KEY]
+    if pretrained.shape == expected.shape:
+        return state_dict
+    if pretrained.shape[0] != expected.shape[0]:
+        raise ValueError(
+            f"{CONDITION_ENCODER_KEY}: checkpoint has {pretrained.shape[0]} hidden units, "
+            f"the model has {expected.shape[0]}"
+        )
+    if pretrained.shape[1] > expected.shape[1]:
+        raise ValueError(
+            f"{CONDITION_ENCODER_KEY}: checkpoint knows {pretrained.shape[1]} condition "
+            f"columns, the model only {expected.shape[1]}; refusing to drop pretrained "
+            "columns"
+        )
+    # clone() keeps the model's own initialisation for the columns the
+    # checkpoint never saw; the pretrained columns overwrite the leading ones.
+    widened = expected.clone()
+    widened[:, : pretrained.shape[1]] = pretrained
+    return {**state_dict, CONDITION_ENCODER_KEY: widened}

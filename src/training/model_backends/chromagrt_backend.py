@@ -25,6 +25,7 @@ from src.training.model_backends.chromagrt_model import ChromaGRTRegressor
 from src.training.model_backends.chromagrt_pretrained import (
     load_pretrained_state_dict,
     resolve_pretrained_checkpoint,
+    widen_condition_encoder,
 )
 
 def _config_from_param_dict(param_dict):
@@ -123,11 +124,15 @@ def train_chromagrt(train_df, val_df, param_dict, results_path, using_moldescs=F
         config=config,
     )
 
-    # Transfer learning: the checkpoint must match this architecture exactly,
-    # so the load is strict and a mismatch fails loudly instead of silently
-    # leaving part of the model randomly initialised.
+    # Transfer learning: the checkpoint's condition vocabulary may be narrower
+    # than this dataset's, in which case the encoder's first layer is widened
+    # and the columns the checkpoint never saw keep this model's own
+    # initialisation. Everything else still has to match exactly, so a genuine
+    # architecture mismatch fails loudly.
     if pretrained_state_dict is not None:
-        model.load_state_dict(pretrained_state_dict, strict=True)
+        model.load_state_dict(
+            widen_condition_encoder(pretrained_state_dict, model.state_dict()), strict=True
+        )
 
     es_cb = EarlyStopping(monitor=monitor_name, mode="min", patience=EARLY_STOPPING_PATIENCE)
     checkpoint_cb = ModelCheckpoint(

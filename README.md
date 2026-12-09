@@ -127,19 +127,21 @@ That command:
 - Preprocesses retention times, column metadata and gradient programs, and applies the
   article's curation rules. The SMRT filter is switched off, because SMRT is an RP dataset.
 - Adds the Tanaka block and retrieves the molecular descriptors.
-- Expresses the HILIC dataset in the RP condition vocabulary, as described below.
+- Expresses the HILIC dataset in the union of the RP and HILIC condition
+  vocabularies, as described below.
 - Generates the fold tables and the ChromaGRT split tables under
   `<data-root>/benchmarks/article-v1/hilic`.
 
-The HILIC dataset is expressed in the RP condition vocabulary on purpose. The
-condition vector ChromaGRT builds is the table's condition columns, taken in
+The HILIC dataset is expressed in the union of the two condition vocabularies.
+The condition vector ChromaGRT builds is the table's condition columns, taken in
 order, so its width depends on the data: the RP subset carries six USP column
-codes and the HILIC subset carries four different ones. Writing the HILIC
-dataset in the RP vocabulary gives both the same 114-dimensional condition
-vector, which is what allows a checkpoint trained on RP to be loaded into a
-HILIC run. Only the six `column.usp.code_*` columns are affected; the eluent
-composition, static column geometry, Tanaka and gradient blocks are carried
-over unchanged.
+codes and the HILIC subset carries four different ones. Projecting HILIC onto
+RP's vocabulary alone would discard those four codes, so the HILIC condition
+vector is built from all ten instead: RP's columns keep their order and their
+positions, and the HILIC-only codes are appended after them. That gives the
+HILIC runs a 118-dimensional condition vector while the RP runs keep their
+114-dimensional one. The eluent composition, static column geometry, Tanaka and
+gradient blocks are carried over unchanged.
 
 ## Train models
 
@@ -234,9 +236,14 @@ src/benchmarks/shared_folds/scripts/run_chromagrt_kfold.sh \
 
 `--lr-pretrained` is the learning rate for the tensors that came from the
 checkpoint, and the base `--lr` applies to anything the checkpoint did not
-contain. The checkpoint must match the architecture of the new run exactly: a
-run whose condition vocabulary differs from the source run's raises, instead of
-quietly leaving part of the model randomly initialised.
+contain. The checkpoint must match the architecture of the new run, with one
+exception: a source run whose condition vocabulary is narrower than the new
+run's is widened rather than rejected. Its condition-encoder columns are kept
+in place and the columns the checkpoint never saw keep the new model's own
+initialisation, so the run starts from the pretrained knowledge plus a fresh
+input for the conditions the checkpoint could not know about. A checkpoint whose
+vocabulary is wider than the new run's still raises, because narrowing it would
+silently discard pretrained weights.
 
 The condition normalization mode must also match the source run's. The two
 modes do not merely rescale the same inputs — `standard` standardizes the
